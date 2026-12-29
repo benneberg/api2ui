@@ -1,19 +1,133 @@
 import express from "express";
 import path from "path";
+import dns from "node:dns/promises";
+import net from "node:net";
+import rateLimit from "express-rate-limit";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
 
+const ALLOWED_PROXY_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const cleanIp = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  const family = net.isIP(cleanIp);
+  if (family === 4) {
+    const parts = cleanIp.split(".").map(Number);
+    if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    const lower = cleanIp.toLowerCase();
+    if (lower === "::1" || lower === "::") return true;
+    if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true;
+    if (lower.startsWith("ff")) return true;
+    return false;
+  }
+  return true;
+}
+
+function getAllowedHosts(): string[] | null {
+  const raw = (process.env.PROXY_ALLOWED_HOSTS || "").trim();
+  if (!raw) return null;
+  return raw
+    .split(",")
+    .map(h => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isHostAllowedByEnv(hostname: string, allowedHosts: string[]): boolean {
+  const lower = hostname.toLowerCase();
+  return allowedHosts.some(pattern => {
+    if (pattern.startsWith("*.")) {
+      const suffix = pattern.slice(1);
+      return lower.endsWith(suffix) && lower !== suffix.slice(1);
+    }
+    return lower === pattern;
+  });
+}
+
+async function validateProxyTarget(rawUrl: string): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: "Invalid target URL format." };
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "Only HTTP and HTTPS protocols are allowed." };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
+    return { ok: false, reason: "Requests to local or internal hosts are blocked." };
+  }
+
+  const allowedHosts = getAllowedHosts();
+  if (allowedHosts && !isHostAllowedByEnv(hostname, allowedHosts)) {
+    return { ok: false, reason: `Target host '${hostname}' is not in PROXY_ALLOWED_HOSTS.` };
+  }
+
+  if (net.isIP(hostname) !== 0) {
+    if (isPrivateOrReservedIp(hostname)) {
+      return { ok: false, reason: "Requests to private or reserved IP ranges are blocked." };
+    }
+    return { ok: true, url: parsed };
+  }
+
+  try {
+    const records = await dns.lookup(hostname, { all: true, verbatim: true });
+    if (records.length === 0) {
+      return { ok: false, reason: "Target host could not be resolved." };
+    }
+    for (const record of records) {
+      if (isPrivateOrReservedIp(record.address)) {
+        return { ok: false, reason: "Target host resolves to a private or reserved IP address." };
+      }
+    }
+  } catch {
+    return { ok: false, reason: "Failed to resolve target host." };
+  }
+
+  return { ok: true, url: parsed };
+}
+
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.set("trust proxy", 1);
+  app.use(express.json({ limit: "2mb" }));
+
+  const aiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many AI extraction requests. Please wait a minute and try again." }
+  });
+
+  const proxyLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many proxy requests. Please slow down and try again." }
+  });
 
   // Generic AI Proxy Endpoint
-  app.post("/api/ai/extract", async (req, res) => {
+  app.post("/api/ai/extract", aiLimiter, async (req, res) => {
     try {
       const { description, capabilities, modelName, customApiKey, provider } = req.body;
       let apiKey = customApiKey;
@@ -196,20 +310,45 @@ ${capabilityContext}`;
     }
   });
 
-  // Generic API Proxy for Real Execution (Optional but helpful for CORS)
-  app.post("/api/proxy", async (req, res) => {
+  // Hardened API Proxy for Real Execution (CORS bypass with SSRF protection & rate limiting)
+  app.post("/api/proxy", proxyLimiter, async (req, res) => {
     try {
-      const { url, method, headers, body } = req.body;
-      if (!url) return res.status(400).json({ error: "Missing Target URL" });
+      const { url, method = "GET", headers, body } = req.body || {};
+      if (!url || typeof url !== "string") {
+        return res.status(400).json({ error: "Missing Target URL" });
+      }
 
-      const response = await fetch(url, {
-        method,
+      const normalizedMethod = String(method).toUpperCase();
+      if (!ALLOWED_PROXY_METHODS.has(normalizedMethod)) {
+        return res.status(400).json({ error: `Unsupported HTTP method: ${normalizedMethod}` });
+      }
+
+      const validation = await validateProxyTarget(url);
+      if (validation.ok === false) {
+        return res.status(403).json({ error: "Blocked Proxy Target", details: validation.reason });
+      }
+
+      const safeHeaders: Record<string, string> = {};
+      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+        for (const [k, v] of Object.entries(headers)) {
+          const lowerKey = k.toLowerCase();
+          if (lowerKey === "host" || lowerKey === "content-length" || lowerKey === "connection") continue;
+          if (typeof v === "string") safeHeaders[k] = v;
+        }
+      }
+
+      const response = await fetch(validation.url.toString(), {
+        method: normalizedMethod,
         headers: {
           "Accept": "application/json, text/plain, */*",
           "Content-Type": "application/json",
-          ...headers
+          ...safeHeaders
         },
-        body: method !== "GET" && method !== "HEAD" ? JSON.stringify(body) : undefined
+        body: normalizedMethod !== "GET" && normalizedMethod !== "HEAD" && body !== undefined
+          ? JSON.stringify(body)
+          : undefined,
+        redirect: "error",
+        signal: AbortSignal.timeout(15000)
       });
 
       const text = await response.text();
@@ -234,6 +373,9 @@ ${capabilityContext}`;
         res.status(response.status).send(text);
       }
     } catch (error: any) {
+      if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+        return res.status(504).json({ error: "Proxy Timeout", message: "The target API took too long to respond." });
+      }
       console.error("Proxy Network Error:", error);
       res.status(500).json({ error: "Proxy Network Error", message: error.message });
     }

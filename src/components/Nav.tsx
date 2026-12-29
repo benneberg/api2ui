@@ -8,7 +8,8 @@ import {
   Eye, 
   Clock, 
   Undo2, 
-  Activity 
+  Activity,
+  HelpCircle
 } from 'lucide-react';
 import { type ViewType } from '../types';
 import { cn } from '../lib/utils';
@@ -27,11 +28,12 @@ export const navItems = [
   { id: 'preview' as ViewType, label: 'Preview', icon: Eye },
   { id: 'history' as ViewType, label: 'Runs', icon: Clock },
   { id: 'versions' as ViewType, label: 'Versions', icon: Undo2 },
+  { id: 'about' as ViewType, label: 'About', icon: HelpCircle },
 ];
 
 export const Nav = ({ activeView, setActiveView }: NavProps) => {
   return (
-    <nav className="flex items-center gap-8 mb-16 border-b border-brand-line pb-4 overflow-x-auto no-scrollbar" id="nav-stepper">
+    <nav className="flex items-center gap-6 sm:gap-7 mb-12 border-b border-brand-line pb-4 overflow-x-auto no-scrollbar" id="nav-stepper">
       {navItems.map((item, idx) => {
         const Icon = item.icon;
         return (
@@ -40,13 +42,15 @@ export const Nav = ({ activeView, setActiveView }: NavProps) => {
             id={`nav-item-${item.id}`}
             onClick={() => setActiveView(item.id)}
             className={cn(
-              "group relative flex flex-col items-start gap-1 pb-4 transition-all min-w-[80px]",
-              activeView === item.id ? "opacity-100" : "opacity-40 hover:opacity-100"
+              "group relative flex flex-col items-start gap-1 pb-4 transition-all shrink-0",
+              activeView === item.id ? "opacity-100" : "opacity-45 hover:opacity-100"
             )}
           >
-            <span className="font-mono text-[10px] font-bold text-brand-line group-hover:text-brand-ink transition-colors">0{idx + 1}</span>
+            <span className="font-mono text-[10px] font-bold text-brand-line group-hover:text-brand-ink transition-colors tabular-nums">
+              {String(idx + 1).padStart(2, '0')}
+            </span>
             <span className={cn(
-              "text-sm font-bold uppercase tracking-tight flex items-center gap-1.5",
+              "text-sm font-bold uppercase tracking-tight flex items-center gap-1.5 whitespace-nowrap shrink-0",
               activeView === item.id ? "text-brand-accent" : "text-brand-ink"
             )}>
               <Icon size={12} className="opacity-70" />

@@ -74,7 +74,7 @@ export interface UIComponentSchema {
   bindsTo?: string; // For legacy compatibility or simplified mapping
 }
 
-export type ViewType = 'spec' | 'intent' | 'plan' | 'test' | 'preview' | 'lab' | 'history' | 'versions';
+export type ViewType = 'spec' | 'intent' | 'plan' | 'test' | 'preview' | 'lab' | 'history' | 'versions' | 'about';
 
 export type AIProvider = 'gemini' | 'openrouter' | 'groq';
 

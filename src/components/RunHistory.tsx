@@ -11,6 +11,7 @@ interface RunHistoryProps {
 
 export const RunHistory = ({ onReRun }: RunHistoryProps) => {
   const [history, setHistory] = React.useState<RunHistoryEntry[]>([]);
+  const [confirmingClear, setConfirmingClear] = React.useState(false);
 
   React.useEffect(() => {
     setHistory(runHistoryService.getHistory());
@@ -23,10 +24,13 @@ export const RunHistory = ({ onReRun }: RunHistoryProps) => {
   };
 
   const handleClear = () => {
-    if (confirm('Clear all run history?')) {
-      runHistoryService.clearHistory();
-      setHistory([]);
+    if (!confirmingClear) {
+      setConfirmingClear(true);
+      return;
     }
+    runHistoryService.clearHistory();
+    setHistory([]);
+    setConfirmingClear(false);
   };
 
   if (history.length === 0) {
@@ -45,17 +49,30 @@ export const RunHistory = ({ onReRun }: RunHistoryProps) => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between mb-2 gap-4">
         <div>
           <h2 className="font-serif italic text-4xl mb-1">Run History</h2>
           <p className="text-gray-500 font-mono text-xs uppercase tracking-tight">Audit Trail // Previous Executions</p>
         </div>
-        <button 
-          onClick={handleClear}
-          className="px-4 py-2 border-2 border-brand-ink bg-white font-mono text-[10px] font-bold uppercase hover:bg-red-50 transition-all shadow-[4px_4px_0_0_#121212]"
-        >
-          Clear All
-        </button>
+        <div className="flex items-center gap-2">
+          {confirmingClear && (
+            <button
+              onClick={() => setConfirmingClear(false)}
+              className="px-3 py-2 border-2 border-brand-line bg-white font-mono text-[10px] font-bold uppercase hover:border-brand-ink transition-all"
+            >
+              Cancel
+            </button>
+          )}
+          <button 
+            onClick={handleClear}
+            className={cn(
+              "px-4 py-2 border-2 border-brand-ink font-mono text-[10px] font-bold uppercase transition-all shadow-[4px_4px_0_0_#121212]",
+              confirmingClear ? "bg-red-500 text-white hover:bg-red-600" : "bg-white hover:bg-red-50"
+            )}
+          >
+            {confirmingClear ? 'Confirm Clear' : 'Clear All'}
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-4">

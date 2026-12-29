@@ -1,5 +1,14 @@
 import { type JDCard } from "../types";
 
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 class ExportService {
   downloadAsJson(jdCard: JDCard) {
     const blob = new Blob([JSON.stringify(jdCard, null, 2)], { type: 'application/json' });
@@ -7,13 +16,16 @@ class ExportService {
   }
 
   downloadAsHtml(jdCard: JDCard) {
+    const safeTitle = escapeHtml(jdCard.metadata.title);
+    const safeIntent = escapeHtml(jdCard.contracts.inboundIntent);
+    const safeJsonPayload = JSON.stringify(jdCard).replace(/</g, '\\u003c');
     const htmlContent = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>API2UI Bundle: ${jdCard.metadata.title}</title>
+    <title>API2UI Bundle: ${safeTitle}</title>
     <script src="https://unpkg.com/@tailwindcss/browser@4"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono&family=Inter:wght@400;500;700&family=Cormorant+Garamond:ital,wght@1,400&display=swap');
@@ -32,8 +44,8 @@ class ExportService {
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
                 </div>
                 <div>
-                    <h1 class="text-xl font-bold tracking-tighter uppercase leading-none">${jdCard.metadata.title.toUpperCase()}</h1>
-                    <span class="mono text-[10px] uppercase text-gray-500 tracking-widest">jdCard Artifact v1.0</span>
+                    <h1 class="text-xl font-bold tracking-tighter uppercase leading-none">${safeTitle.toUpperCase()}</h1>
+                    <span class="mono text-[10px] uppercase text-gray-500 tracking-widest">jdCard Artifact v${escapeHtml(jdCard.version || '1.0.0')}</span>
                 </div>
             </div>
             <div class="flex items-center gap-4">
@@ -50,7 +62,7 @@ class ExportService {
             <aside class="space-y-8">
                 <section>
                     <h2 class="serif italic text-3xl mb-4">Intention</h2>
-                    <p class="text-sm font-medium leading-relaxed text-gray-600">${jdCard.contracts.inboundIntent}</p>
+                    <p class="text-sm font-medium leading-relaxed text-gray-600">${safeIntent}</p>
                 </section>
 
                 <section class="space-y-4">
@@ -59,8 +71,8 @@ class ExportService {
                         ${Object.values(jdCard.executionGraph.nodes).map(node => `
                             <div class="p-3 border-2 border-brand-line bg-white text-[11px] font-mono flex items-center gap-2">
                                 <span class="w-2 h-2 rounded-full ${node.type === 'READ' ? 'bg-blue-500' : 'bg-red-500'}"></span>
-                                <span class="flex-1 truncate">${node.id}</span>
-                                <span class="text-[8px] opacity-40 uppercase">${node.verb}</span>
+                                <span class="flex-1 truncate">${escapeHtml(node.id)}</span>
+                                <span class="text-[8px] opacity-40 uppercase">${escapeHtml(node.verb)}</span>
                             </div>
                         `).join('')}
                     </div>
@@ -109,7 +121,7 @@ class ExportService {
     </main>
 
     <script>
-        const jdCard = ${JSON.stringify(jdCard)};
+        const jdCard = ${safeJsonPayload};
         
         const logsContainer = document.getElementById('logs');
         const projectionSurface = document.getElementById('projectionSurface');
@@ -235,9 +247,9 @@ export default function WorkflowUI() {
   const [logs, setLogs] = useState<string[]>([]);
   const [writeEnabled, setWriteEnabled] = useState(false);
 
-  const title = "${jdCard.metadata.title}";
-  const intent = "${jdCard.contracts.inboundIntent.replace(/"/g, '\\"')}";
-  const capabilitiesMode = "${jdCard.capabilitiesMode}";
+  const title = ${JSON.stringify(jdCard.metadata.title)};
+  const intent = ${JSON.stringify(jdCard.contracts.inboundIntent)};
+  const capabilitiesMode = ${JSON.stringify(jdCard.capabilitiesMode)};
   
   const nodes = ${JSON.stringify(Object.values(jdCard.executionGraph.nodes), null, 2)};
   const components = ${JSON.stringify(jdCard.uiProjection.components, null, 2)};

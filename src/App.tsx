@@ -70,6 +70,10 @@ import { RunHistory } from './components/RunHistory';
 import { testRunnerService } from './services/testRunnerService';
 import { VersionHistory } from './components/VersionHistory';
 import { Nav } from './components/Nav';
+import { OnboardingStepper } from './components/OnboardingStepper';
+import { SettingsModal } from './components/SettingsModal';
+import { AboutPage, type AboutTab } from './components/AboutPage';
+import { ONBOARDING_STORAGE_KEY } from './data/aboutContent';
 
 const INTENT_TEMPLATES = [
   { label: 'Resource Discovery', value: "Find all 'available' items and list their core attributes." },
@@ -98,6 +102,22 @@ export default function App() {
   const [acceptanceTests, setAcceptanceTests] = useState<string[]>([]);
   const [testValidationResults, setTestValidationResults] = useState<any[]>([]);
   const [nodeStatuses, setNodeStatuses] = useState<Record<string, 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED'>>({});
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_STORAGE_KEY) === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_STORAGE_KEY) !== 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutTab, setAboutTab] = useState<AboutTab>('overview');
   
   // History controlled jdCard
   const { 
@@ -115,6 +135,35 @@ export default function App() {
     setProjects(projectService.getAllProjects());
   }, []);
 
+  const handleCompleteOnboarding = (navigateTo?: ViewType) => {
+    try {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+    setOnboardingCompleted(true);
+    setShowOnboarding(false);
+    if (navigateTo) {
+      setActiveView(navigateTo);
+    }
+  };
+
+  const handleResetOnboarding = () => {
+    try {
+      localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setOnboardingCompleted(false);
+    setSettingsOpen(false);
+    setShowOnboarding(true);
+  };
+
+  const openAboutTab = (tab: AboutTab) => {
+    setAboutTab(tab);
+    setActiveView('about');
+  };
+
   const handleNewProject = () => {
     setProjectName('Untitled Project');
     setJobDescription('');
@@ -122,16 +171,28 @@ export default function App() {
     setCapabilities([]);
     setAcceptanceTests([]);
     setVersionHistory([]);
+    setNodeInputs({});
+    setExecutionResult({});
+    setExecutionLogs([]);
+    setTestValidationResults([]);
+    setNodeStatuses({});
+    setRepairReport(null);
+    setSpecValidationErrors([]);
+    setError(null);
     pushToHistory(null);
     setActiveView('spec');
     addToast("New Project Workspace Initialized", "info");
   };
 
   const handleSaveProject = () => {
-    const saved = projectService.saveProject(projectName, jdCard);
+    const clonedCard = jdCard ? (JSON.parse(JSON.stringify(jdCard)) as JDCard) : null;
+    const saved = projectService.saveProject(projectName, clonedCard);
     setProjects(projectService.getAllProjects());
     setVersionHistory(saved.versionHistory || []);
-    addToast(`Project "${projectName}" Persisted [v${saved.jdCard?.version}]`, "success");
+    if (saved.jdCard && jdCard && saved.jdCard.version !== jdCard.version) {
+      pushToHistory(saved.jdCard);
+    }
+    addToast(`Project "${projectName}" Persisted [v${saved.jdCard?.version || '1.0.0'}]`, "success");
   };
 
   const loadProject = (p: Project) => {
@@ -262,7 +323,17 @@ export default function App() {
 
   const handleCompile = () => {
     if (!aiResult) return;
-    const compiled = compilerService.compile(aiResult as any as IntentMap, capabilities, writeEnabled);
+    const mergedIntent: IntentMap = {
+      ...aiResult,
+      steps: (aiResult.steps || []).map(step => ({
+        ...step,
+        inferredParams: {
+          ...(step.inferredParams || {}),
+          ...(nodeInputs[step.capabilityId] || {})
+        }
+      }))
+    };
+    const compiled = compilerService.compile(mergedIntent, capabilities, writeEnabled);
     
     // Add version and acceptanceTests
     compiled.version = jdCard?.version || '1.0.0';
@@ -400,10 +471,18 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open workspace settings"
+              title="Settings & Onboarding"
+              className="p-2 border-2 border-brand-ink bg-white hover:bg-brand-ink hover:text-white transition-all shadow-[2px_2px_0_0_#121212]"
+            >
+              <Settings2 size={16} />
+            </button>
             <button 
               onClick={handleSaveProject}
-              className="px-3 py-2 border-2 border-brand-ink bg-white font-mono text-[10px] font-bold tracking-widest uppercase transition-all shadow-[2px_2px_0_0_#121212] flex items-center gap-2"
+              className="px-3 py-2 border-2 border-brand-ink bg-white font-mono text-[10px] font-bold tracking-widest uppercase transition-all shadow-[2px_2px_0_0_#121212] flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Save size={14} />
               Save
@@ -589,7 +668,7 @@ export default function App() {
 
         <div className="grid grid-cols-12 gap-8">
           {/* Main Stage */}
-          <div className="col-span-12 lg:col-span-8 space-y-8">
+          <div className={cn("col-span-12 space-y-8", activeView !== 'about' && "lg:col-span-8")}>
             <AnimatePresence mode="wait">
               {activeView === 'spec' && (
                 <motion.div
@@ -847,7 +926,21 @@ export default function App() {
                   </div>
 
                   <div className="space-y-6">
-                    {aiResult?.pipeline?.map((step, idx) => {
+                    {(!aiResult?.steps || aiResult.steps.length === 0) && (
+                      <div className="py-12 px-6 text-center border-2 border-dashed border-brand-line space-y-3">
+                        <p className="font-serif italic text-xl text-gray-500">No compiled steps yet</p>
+                        <p className="text-xs font-mono text-gray-400">
+                          Ingest an OpenAPI spec and run Extract &amp; Rank on the Intent stage first.
+                        </p>
+                        <button
+                          onClick={() => setActiveView('intent')}
+                          className="px-5 py-2.5 border-2 border-brand-ink bg-white font-mono text-[10px] font-bold uppercase hover:bg-brand-ink hover:text-white transition-colors"
+                        >
+                          Go to Intent Stage
+                        </button>
+                      </div>
+                    )}
+                    {aiResult?.steps?.map((step, idx) => {
                       const capId = step.capabilityId;
                       const capability = capabilities.find(c => c.id === capId);
                       const hasProperties = capability?.inputSchema?.properties && Object.keys(capability.inputSchema.properties).length > 0;
@@ -927,7 +1020,8 @@ export default function App() {
 
                     <button 
                       onClick={handleCompile}
-                      className="w-full bg-brand-accent text-white font-bold py-6 uppercase tracking-[0.2em] mt-8 shadow-[4px_4px_0_0_#121212] active:shadow-none active:translate-y-1 transition-all"
+                      disabled={!aiResult?.steps || aiResult.steps.length === 0}
+                      className="w-full bg-brand-accent text-white font-bold py-6 uppercase tracking-[0.2em] mt-8 shadow-[4px_4px_0_0_#121212] active:shadow-none active:translate-y-1 transition-all disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
                     >
                       Assemble jdCard Artifact
                     </button>
@@ -1206,9 +1300,9 @@ export default function App() {
                           </div>
 
                           <div className="grid grid-cols-1 gap-6">
-                            {jdCard.execution.nodes.map((node, nodeIdx) => {
-                              const hasInputs = node.capability.inputSchema?.properties && Object.keys(node.capability.inputSchema.properties).length > 0;
-                              if (!hasInputs) return null;
+                            {(Object.values(jdCard.executionGraph.nodes) as ExecutionNode[]).map((node, nodeIdx) => {
+                              const hasInputs = node.capability?.inputSchema?.properties && Object.keys(node.capability.inputSchema.properties).length > 0;
+                              if (!hasInputs || !node.capability) return null;
                               
                               const isCompleted = !!executionResult[node.id];
                               
@@ -1344,53 +1438,93 @@ export default function App() {
                   />
                 </motion.div>
               )}
+              {activeView === 'about' && (
+                <motion.div
+                  key="about"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                >
+                  <AboutPage
+                    initialTab={aboutTab}
+                    onStartBuilding={() => setActiveView('spec')}
+                    onReplayOnboarding={handleResetOnboarding}
+                  />
+                </motion.div>
+              )}
             </AnimatePresence>
           </div>
 
           {/* Side Info Rail */}
-          <aside className="col-span-12 lg:col-span-4 space-y-6">
-            <div className="border-2 border-brand-ink p-6 bg-white">
-              <h3 className="mono-label mb-4 opacity-100 flex items-center gap-2 text-brand-ink">
-                <Info size={12} />
-                Capability Graph State
-              </h3>
-              <div className="space-y-4">
-                <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
-                  <span className="font-mono text-[10px] text-gray-500 uppercase">Available Nodes</span>
-                  <span className="font-mono text-xs font-bold">{capabilities.length || "0x0"}</span>
-                </div>
-                <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
-                  <span className="font-mono text-[10px] text-gray-500 uppercase">Safe Vertices</span>
-                  <span className="font-mono text-xs font-bold">{capabilities.filter(c => c.isRead).length || "0x0"}</span>
-                </div>
-                <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
-                  <span className="font-mono text-[10px] text-gray-500 uppercase">Engine Status</span>
-                  <span className={cn(
-                    "font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm",
-                    capabilities.length > 0 ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-400"
-                  )}>
-                    {capabilities.length > 0 ? "STABLE_IDLE" : "AWAITING_INPUT"}
-                  </span>
+          {activeView !== 'about' && (
+            <aside className="col-span-12 lg:col-span-4 space-y-6">
+              <div className="border-2 border-brand-ink p-6 bg-white">
+                <h3 className="mono-label mb-4 opacity-100 flex items-center gap-2 text-brand-ink">
+                  <Info size={12} />
+                  Capability Graph State
+                </h3>
+                <div className="space-y-4">
+                  <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
+                    <span className="font-mono text-[10px] text-gray-500 uppercase">Available Nodes</span>
+                    <span className="font-mono text-xs font-bold tabular-nums">{capabilities.length || "0"}</span>
+                  </div>
+                  <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
+                    <span className="font-mono text-[10px] text-gray-500 uppercase">Safe Vertices</span>
+                    <span className="font-mono text-xs font-bold tabular-nums">{capabilities.filter(c => c.isRead).length || "0"}</span>
+                  </div>
+                  <div className="flex justify-between items-center py-2 border-b border-brand-line border-dashed">
+                    <span className="font-mono text-[10px] text-gray-500 uppercase">Engine Status</span>
+                    <span className={cn(
+                      "font-mono text-[10px] font-bold px-2 py-0.5 rounded-sm",
+                      capabilities.length > 0 ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-400"
+                    )}>
+                      {capabilities.length > 0 ? "STABLE_IDLE" : "AWAITING_INPUT"}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="border-2 border-brand-accent p-6 bg-brand-accent/5">
-              <h3 className="mono-label mb-4 text-brand-accent opacity-100">Project Context</h3>
-              <p className="text-[11px] font-serif italic text-gray-600 leading-relaxed">
-                API2UI uses a layered orchestration compiler to map semantic intent to normalized capability graphs. All executions are auditable and schema-constrained by default.
-              </p>
-            </div>
-          </aside>
+              <div className="border-2 border-brand-accent p-6 bg-brand-accent/5 space-y-4">
+                <h3 className="mono-label text-brand-accent opacity-100">Project Context</h3>
+                <p className="text-[11px] font-serif italic text-gray-600 leading-relaxed">
+                  API2UI uses a layered orchestration compiler to map semantic intent to normalized capability graphs. All executions are auditable and schema-constrained by default.
+                </p>
+                <div className="flex flex-wrap gap-3 pt-2 border-t border-brand-accent/20 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => openAboutTab('overview')}
+                    className="text-brand-ink hover:text-brand-accent underline underline-offset-4 transition-colors"
+                  >
+                    Overview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAboutTab('manual')}
+                    className="text-brand-ink hover:text-brand-accent underline underline-offset-4 transition-colors"
+                  >
+                    Manual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAboutTab('faq')}
+                    className="text-brand-ink hover:text-brand-accent underline underline-offset-4 transition-colors"
+                  >
+                    FAQ
+                  </button>
+                </div>
+              </div>
+            </aside>
+          )}
         </div>
       </main>
 
-      <footer className="max-w-5xl mx-auto px-6 py-12 border-t border-brand-line mt-20 flex justify-between items-center">
-        <div className="mono-label">© 2026 INTERNAL_ENGINE_SYSTEMS</div>
-        <div className="flex gap-8 mono-label lowercase">
-          <a href="#" className="hover:text-brand-accent transition-colors">audits</a>
-          <a href="#" className="hover:text-brand-accent transition-colors">contracts</a>
-          <a href="#" className="hover:text-brand-accent transition-colors">safety.protocol</a>
+      <footer className="max-w-5xl mx-auto px-6 py-12 border-t border-brand-line mt-20 flex flex-col sm:flex-row justify-between items-center gap-4">
+        <div className="mono-label">© 2026 API2UI Studio</div>
+        <div className="flex gap-8 mono-label">
+          <button onClick={() => openAboutTab('overview')} className="hover:text-brand-accent transition-colors">Overview</button>
+          <button onClick={() => openAboutTab('manual')} className="hover:text-brand-accent transition-colors">Manual</button>
+          <button onClick={() => openAboutTab('faq')} className="hover:text-brand-accent transition-colors">FAQ</button>
+          <button onClick={handleResetOnboarding} className="hover:text-brand-accent transition-colors">Tour</button>
         </div>
       </footer>
       <AnimatePresence>
@@ -1434,6 +1568,20 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+      <OnboardingStepper
+        isOpen={showOnboarding}
+        onComplete={handleCompleteOnboarding}
+        onSkip={() => handleCompleteOnboarding()}
+      />
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onboardingCompleted={onboardingCompleted}
+        onResetOnboarding={handleResetOnboarding}
+        onOpenAbout={() => openAboutTab('overview')}
+        autoFixEnabled={autoFixEnabled}
+        setAutoFixEnabled={setAutoFixEnabled}
+      />
       <Toasts toasts={toasts} removeToast={removeToast} />
     </div>
   );
