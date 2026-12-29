@@ -29,6 +29,12 @@ export const mockDataService = {
       return this.generateObject(faker.helpers.arrayElement(schema.oneOf));
     }
     
+    if (schema.default !== undefined) return schema.default;
+    if (schema.example !== undefined) return schema.example;
+    if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+      return faker.helpers.arrayElement(schema.enum);
+    }
+
     // Resolve $ref if present (though openapiService should have normalized most)
     if (schema.type === 'string') {
       if (schema.format === 'date-time') return faker.date.recent().toISOString();
@@ -36,12 +42,12 @@ export const mockDataService = {
       if (schema.format === 'email') return faker.internet.email();
       if (schema.format === 'uuid') return faker.string.uuid();
       if (schema.format === 'uri' || schema.format === 'url') return faker.internet.url();
-      if (schema.enum) return faker.helpers.arrayElement(schema.enum);
       
       const description = (schema.description || '').toLowerCase();
       const title = (schema.title || '').toLowerCase();
       const context = description + ' ' + title;
 
+      if (context.includes('username')) return faker.internet.username();
       if (context.includes('full name') || context.includes('person name')) return faker.person.fullName();
       if (context.includes('first name')) return faker.person.firstName();
       if (context.includes('last name')) return faker.person.lastName();
@@ -98,8 +104,19 @@ export const mockDataService = {
       return this.generateField(name, faker.helpers.arrayElement(schema.oneOf));
     }
 
+    if (schema?.default !== undefined) return schema.default;
+    if (schema?.example !== undefined) return schema.example;
+    if (Array.isArray(schema?.enum) && schema.enum.length > 0) {
+      return faker.helpers.arrayElement(schema.enum);
+    }
+
+    if (schema?.type === 'integer' || schema?.type === 'number') {
+      return this.generateObject(schema);
+    }
+
     // Context-aware generation based on field name
     const lowerName = name.toLowerCase();
+    if (lowerName.includes('username')) return faker.internet.username();
     if (lowerName.includes('email')) return faker.internet.email();
     if (lowerName.includes('name')) return faker.person.fullName();
     if (lowerName.includes('id')) return faker.string.uuid();

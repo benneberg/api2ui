@@ -136,40 +136,73 @@ export const executionService = {
     }
 
     if (!response.ok) {
-      throw new Error(data.error || data.message || `Execution failed: ${response.status}`);
+      const message = data.error
+        ? (data.details ? `${data.error}: ${data.details}` : data.error)
+        : (data.message || `Execution failed: ${response.status}`);
+      const err: any = new Error(message);
+      err.status = response.status;
+      throw err;
     }
     return data;
   },
 
   satisfyParameters(node: ExecutionNode, params: any): any {
-    const satisfied = { ...params };
+    const satisfied = { ...(params || {}) };
     const schema = node.capability?.inputSchema;
     if (!schema) return satisfied;
 
-    const required = schema.required || [];
-    required.forEach((key: string) => {
-      if (satisfied[key] === undefined || satisfied[key] === null || satisfied[key] === '') {
-        const prop = schema.properties?.[key];
-        
-        // 1. Check for defaults
-        if (prop?.default !== undefined) {
-          satisfied[key] = prop.default;
-        } 
-        // 2. Check for enums
-        else if (prop?.enum && prop.enum.length > 0) {
-          satisfied[key] = prop.enum[0];
-        }
-        // 3. Hardcoded heuristics for common Petstore/API patterns
-        else if (key === 'status') {
-          satisfied[key] = 'available';
-        }
-        else if (key === 'tags') {
+    const requiredKeys = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
+    const targetPath = node.path || node.capability?.path || '';
+    const pathMatches = targetPath.match(/\{([^}]+)\}/g);
+    if (pathMatches) {
+      pathMatches.forEach((m) => requiredKeys.add(m.slice(1, -1)));
+    }
+
+    requiredKeys.forEach((key: string) => {
+      const value = satisfied[key];
+      const isMissing =
+        value === undefined ||
+        value === null ||
+        value === '' ||
+        (Array.isArray(value) && value.length === 0);
+
+      if (!isMissing) return;
+
+      const prop = schema.properties?.[key];
+
+      // 1. Check for defaults and explicit examples
+      if (prop?.default !== undefined) {
+        satisfied[key] = prop.default;
+      } else if (prop?.example !== undefined) {
+        satisfied[key] = prop.example;
+      }
+      // 2. Check for enums
+      else if (Array.isArray(prop?.enum) && prop.enum.length > 0) {
+        satisfied[key] = prop.enum[0];
+      }
+      // 3. Array parameters (e.g., query param tags[])
+      else if (prop?.type === 'array') {
+        if (prop.items?.default !== undefined) {
+          satisfied[key] = [prop.items.default];
+        } else if (prop.items?.example !== undefined) {
+          satisfied[key] = [prop.items.example];
+        } else if (Array.isArray(prop.items?.enum) && prop.items.enum.length > 0) {
+          satisfied[key] = [prop.items.enum[0]];
+        } else if (key === 'tags') {
           satisfied[key] = ['tag1'];
+        } else {
+          satisfied[key] = [mockDataService.generateField(key, prop.items || { type: 'string' })];
         }
-        // 4. Fallback to mock generation
-        else if (prop) {
-          satisfied[key] = mockDataService.generateField(key, prop);
-        }
+      }
+      // 4. Hardcoded heuristics for common Petstore/API patterns
+      else if (key === 'status') {
+        satisfied[key] = 'available';
+      } else if (key === 'tags') {
+        satisfied[key] = ['tag1'];
+      }
+      // 5. Fallback to mock generation
+      else if (prop) {
+        satisfied[key] = mockDataService.generateField(key, prop);
       }
     });
 
@@ -178,14 +211,16 @@ export const executionService = {
 
   buildRequest(node: ExecutionNode, params: any) {
     let url = node.path || node.capability?.path || "";
-    const method = node.verb || node.capability?.method || "GET";
+    const method = (node.verb || node.capability?.method || "GET").toUpperCase();
+    const isBodyless = method === 'GET' || method === 'HEAD';
     const used = new Set<string>();
+    const safeParams = params || {};
 
     // Path params
     if (url.includes('{')) {
       url = url.replace(/\{([^}]+)\}/g, (match, key) => {
         used.add(key);
-        return encodeURIComponent(String(params[key] || ""));
+        return encodeURIComponent(String(safeParams[key] ?? ""));
       });
     }
 
@@ -193,12 +228,27 @@ export const executionService = {
     const query = new URLSearchParams();
     const body: any = {};
     let hasBody = false;
+    const props = node.capability?.inputSchema?.properties || {};
 
-    Object.entries(params).forEach(([k, v]) => {
-      if (used.has(k)) return;
-      if (method === 'GET') {
-        query.append(k, String(v));
-      } else {
+    Object.entries(safeParams).forEach(([k, v]) => {
+      if (used.has(k) || v === undefined || v === null || v === '') return;
+
+      const prop = props[k];
+      const paramLocation = prop?._in;
+
+      if (isBodyless || paramLocation === 'query') {
+        if (Array.isArray(v)) {
+          const validItems = v.filter(item => item !== undefined && item !== null && item !== '');
+          if (validItems.length === 0) return;
+          if (prop?._explode === false) {
+            query.append(k, validItems.map(item => String(item)).join(','));
+          } else {
+            validItems.forEach(item => query.append(k, String(item)));
+          }
+        } else {
+          query.append(k, String(v));
+        }
+      } else if (paramLocation !== 'header') {
         body[k] = v;
         hasBody = true;
       }

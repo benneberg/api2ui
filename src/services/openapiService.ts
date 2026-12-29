@@ -148,7 +148,8 @@ export class OpenApiService {
   }
 
   private normalizeInput(parameters: any[] | undefined, requestBody: any | undefined, spec: any, location: string, autoFix: boolean): any {
-    let combinedSchema: any = { type: 'object', properties: {} };
+    const requiredSet = new Set<string>();
+    const combinedSchema: any = { type: 'object', properties: {}, required: [] as string[] };
 
     if (parameters && Array.isArray(parameters)) {
       parameters.forEach((param, i) => {
@@ -156,11 +157,25 @@ export class OpenApiService {
         if (resolvedParam && resolvedParam.name) {
           const paramSchema = resolvedParam.schema || { type: 'string' };
           const normalized = this.normalizeSchema(paramSchema, spec, `${location}.${resolvedParam.name}`, autoFix);
-          // Preserve parameter location
+          // Preserve parameter location and serialization metadata
           normalized._in = resolvedParam.in || 'query';
-          combinedSchema.properties[resolvedParam.name] = normalized;
+          if (resolvedParam.explode !== undefined) {
+            normalized._explode = resolvedParam.explode;
+          }
+          if (resolvedParam.example !== undefined && normalized.example === undefined) {
+            normalized.example = resolvedParam.example;
+          } else if (resolvedParam.examples && typeof resolvedParam.examples === 'object' && normalized.example === undefined) {
+            const firstExample = Object.values(resolvedParam.examples)[0] as any;
+            if (firstExample && firstExample.value !== undefined) {
+              normalized.example = firstExample.value;
+            }
+          }
           if (resolvedParam.description) {
-            combinedSchema.properties[resolvedParam.name].description = resolvedParam.description;
+            normalized.description = resolvedParam.description;
+          }
+          combinedSchema.properties[resolvedParam.name] = normalized;
+          if (resolvedParam.required === true || resolvedParam.in === 'path') {
+            requiredSet.add(resolvedParam.name);
           }
         }
       });
@@ -177,13 +192,20 @@ export class OpenApiService {
             normalizedBody.properties[k]._in = 'body';
           });
           combinedSchema.properties = { ...combinedSchema.properties, ...normalizedBody.properties };
+          if (Array.isArray(normalizedBody.required)) {
+            normalizedBody.required.forEach((k: string) => requiredSet.add(k));
+          }
         } else {
           normalizedBody._in = 'body';
           combinedSchema.properties['_body'] = normalizedBody;
+          if (resolvedBody?.required === true) {
+            requiredSet.add('_body');
+          }
         }
       }
     }
 
+    combinedSchema.required = Array.from(requiredSet);
     return combinedSchema;
   }
 
@@ -225,7 +247,8 @@ export class OpenApiService {
 
     // Handle allOf by merging (basic heuristic)
     if (schema.allOf && Array.isArray(schema.allOf)) {
-      const merged = { ...schema };
+      const merged: any = { ...schema };
+      const mergedRequired = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
       delete merged.allOf;
       for (const subSchema of schema.allOf) {
         const resolvedSub = this.normalizeSchema(subSchema, root, location, autoFix, depth + 1);
@@ -234,7 +257,13 @@ export class OpenApiService {
           if (resolvedSub.properties) {
             merged.properties = { ...(merged.properties || {}), ...resolvedSub.properties };
           }
+          if (Array.isArray(resolvedSub.required)) {
+            resolvedSub.required.forEach((k: string) => mergedRequired.add(k));
+          }
         }
+      }
+      if (mergedRequired.size > 0) {
+        merged.required = Array.from(mergedRequired);
       }
       schema = merged;
     }

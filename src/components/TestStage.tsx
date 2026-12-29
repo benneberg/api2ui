@@ -28,10 +28,62 @@ export const TestStage = ({ capabilities, onComplete, acceptanceTests, setAccept
   const [testing, setTesting] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [newTest, setNewTest] = useState('');
+  const harvestedIdsRef = React.useRef<Record<string, any>>({});
+
+  const harvestIdentifiers = (cap: Capability, data: any) => {
+    const sample = Array.isArray(data) ? data[0] : data;
+    if (!sample || typeof sample !== 'object') return;
+
+    const lowerPath = cap.path.toLowerCase();
+    if (sample.id !== undefined) {
+      if (lowerPath.includes('/pet')) harvestedIdsRef.current.petId = sample.id;
+      else if (lowerPath.includes('/order')) harvestedIdsRef.current.orderId = sample.id;
+      else if (lowerPath.includes('/user')) harvestedIdsRef.current.userId = sample.id;
+      if (harvestedIdsRef.current.id === undefined) harvestedIdsRef.current.id = sample.id;
+    }
+    if (sample.petId !== undefined) harvestedIdsRef.current.petId = sample.petId;
+    if (sample.orderId !== undefined) harvestedIdsRef.current.orderId = sample.orderId;
+    if (sample.username !== undefined) harvestedIdsRef.current.username = sample.username;
+  };
+
+  const resolveTestPathParam = (key: string, paramSchema: any): any => {
+    if (harvestedIdsRef.current[key] !== undefined) {
+      return harvestedIdsRef.current[key];
+    }
+    if (paramSchema?.default !== undefined) return paramSchema.default;
+    if (paramSchema?.example !== undefined) return paramSchema.example;
+    if (Array.isArray(paramSchema?.enum) && paramSchema.enum.length > 0) {
+      return paramSchema.enum[0];
+    }
+
+    const description = String(paramSchema?.description || '');
+    const hintMatch = description.match(/\buse\s+['"`]?([a-zA-Z0-9._-]+)['"`]?\s+for\s+testing\b/i);
+    if (hintMatch?.[1]) {
+      return hintMatch[1];
+    }
+
+    const lowerKey = key.toLowerCase();
+    if (paramSchema?.type === 'integer' || paramSchema?.type === 'number') {
+      if (lowerKey.includes('id')) {
+        return Math.max(paramSchema.minimum ?? 1, 1);
+      }
+      return paramSchema.minimum ?? 1;
+    }
+
+    if (lowerKey.includes('username')) {
+      return 'user1';
+    }
+
+    return mockDataService.generateField(key, paramSchema);
+  };
 
   const runSweep = async () => {
-    for (const cap of capabilities) {
-      if (!cap.isRead) continue; // Only test read operations for safety auto-sweep
+    const readCaps = capabilities.filter(cap => cap.isRead);
+    const orderedCaps = [
+      ...readCaps.filter(cap => !cap.path.includes('{')),
+      ...readCaps.filter(cap => cap.path.includes('{'))
+    ];
+    for (const cap of orderedCaps) {
       await runTest(cap);
     }
   };
@@ -42,14 +94,13 @@ export const TestStage = ({ capabilities, onComplete, acceptanceTests, setAccept
     
     try {
       // Resolve path parameters for the health check
-      let testInput: any = {};
+      const testInput: Record<string, any> = {};
       const pathParams = cap.path.match(/\{([^}]+)\}/g);
       if (pathParams) {
         pathParams.forEach(param => {
           const key = param.replace(/[{}]/g, '');
-          // Identify the schema for this parameter if possible (usually in inputSchema)
           const paramSchema = cap.inputSchema?.properties?.[key] || { type: 'string' };
-          testInput[key] = mockDataService.generateObject(paramSchema);
+          testInput[key] = resolveTestPathParam(key, paramSchema);
         });
       }
 
@@ -64,6 +115,7 @@ export const TestStage = ({ capabilities, onComplete, acceptanceTests, setAccept
       };
       
       const data = await executionService.executeRequest(node, testInput, false);
+      harvestIdentifiers(cap, data);
       const latency = Math.round(performance.now() - start);
       
       setResults(prev => ({
@@ -72,7 +124,7 @@ export const TestStage = ({ capabilities, onComplete, acceptanceTests, setAccept
           capabilityId: cap.id,
           status: 'SUCCESS',
           latency,
-          statusCode: 200 // Assumed if data comes back from proxy
+          statusCode: 200
         }
       }));
     } catch (err: any) {
@@ -83,6 +135,7 @@ export const TestStage = ({ capabilities, onComplete, acceptanceTests, setAccept
           capabilityId: cap.id,
           status: 'FAILURE',
           latency,
+          statusCode: err.status,
           error: err.message
         }
       }));
